@@ -1,0 +1,75 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Prepare web files
+        run: |
+          mkdir www
+          f=$(ls APP_Davar_blue_*.html | sort -V | tail -1)
+          cp "$f" www/index.html
+          cp native-bridge.js www/
+          sed -i '0,/<head>/s##<head><script src="native-bridge.js"></script>#' www/index.html
+          grep -q 'src="native-bridge.js"' www/index.html
+          sed -i -E 's/env\(safe-area-inset-(top|bottom|left|right), *0px\)/var(--safe-area-inset-\1, env(safe-area-inset-\1, 0px))/g' www/index.html
+          echo "VERSION=$(echo "$f" | grep -oE '[0-9]+' | tail -1)" >> "$GITHUB_ENV"
+
+      - name: Create Android project
+        run: |
+          npm init -y
+          npm i @capacitor/core@8 @capacitor/android@8 @capacitor/filesystem@8 @capacitor/share@8 @capacitor/app@8 @capgo/capacitor-native-biometric@8
+          npm i -D @capacitor/cli@8 @capacitor/assets@3
+          echo '{"appId":"ir.davar.quran","appName":"داوری حفظ قرآن","webDir":"www","plugins":{"SystemBars":{"style":"DARK"}}}' > capacitor.config.json
+          npx cap add android
+          npx cap sync android
+
+      - name: Icon and splash screen
+        run: |
+          mkdir assets
+          cp logo.png assets/logo.png
+          npx capacitor-assets generate --android --iconBackgroundColor '#0d47a1' --iconBackgroundColorDark '#0d47a1' --splashBackgroundColor '#0d47a1' --splashBackgroundColorDark '#03102e'
+
+      - name: Permission, version and signing key
+        run: |
+          sed -i 's#<application#<uses-permission android:name="android.permission.USE_BIOMETRIC" />\n    <application#' android/app/src/main/AndroidManifest.xml
+          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"$VERSION\"/" android/app/build.gradle
+          cat >> android/app/build.gradle <<'GRADLE'
+
+          android {
+              signingConfigs {
+                  debug {
+                      storeFile file("${rootDir}/../davar.keystore")
+                      storePassword "android"
+                      keyAlias "androiddebugkey"
+                      keyPassword "android"
+                  }
+              }
+          }
+          GRADLE
+
+      - name: Signing key file
+        run: |
+          [ -f davar.keystore ] || echo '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' | base64 -d > davar.keystore
+
+      - name: Build
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: davar-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          
